@@ -133,6 +133,8 @@ def load_models_config(workspace: Optional[str | Path] = None) -> Dict[str, Any]
         "version": 1,
         "default_preset": "balanced",
         "auto_fallback": True,
+        "default_max_turns": 120,
+        "auto_continue_on_max_turns": 2,
         "aliases": {},
         "difficulty_routing": {
             "auto_escalate": True,
@@ -432,3 +434,24 @@ def pick_next_fallback(
             continue
         return cand
     return None
+
+
+def resolve_max_turns(
+    *,
+    difficulty: Optional[str] = None,
+    explicit_max_turns: Optional[int] = None,
+    swarm_max_turns: Optional[int] = None,
+    workspace: Optional[str | Path] = None,
+) -> int:
+    """Resolve per-invocation --max-turns budget: explicit > tier > swarm > config default (120)."""
+    if explicit_max_turns is not None and int(explicit_max_turns) > 0:
+        return int(explicit_max_turns)
+    cfg = load_models_config(workspace)
+    norm_diff = normalize_difficulty(difficulty)
+    if norm_diff:
+        tier_obj = ((cfg.get("difficulty_routing") or {}).get("tiers") or {}).get(norm_diff) or {}
+        if tier_obj.get("max_turns") and int(tier_obj["max_turns"]) > 0:
+            return int(tier_obj["max_turns"])
+    if swarm_max_turns is not None and int(swarm_max_turns) > 0:
+        return int(swarm_max_turns)
+    return max(1, int(cfg.get("default_max_turns", 120)))

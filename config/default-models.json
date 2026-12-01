@@ -2,6 +2,8 @@
   "version": 1,
   "default_preset": "balanced",
   "auto_fallback": true,
+  "default_max_turns": 120,
+  "auto_continue_on_max_turns": 2,
   "aliases": {
     "flagship": "gemini-4-carbon",
     "reasoning": "gpt-5.6-sol",
@@ -16,6 +18,7 @@
     "tiers": {
       "L1": {
         "name": "trivial",
+        "max_turns": 60,
         "description": "Docs, comments, formatting, boilerplate, read-only scans, @monitor",
         "roles": {
           "coordinator": {
@@ -42,6 +45,7 @@
       },
       "L2": {
         "name": "standard",
+        "max_turns": 100,
         "description": "Single-module CRUD, unit tests, straightforward bugfixes, routine coordination",
         "roles": {
           "coordinator": {
@@ -68,6 +72,7 @@
       },
       "L3": {
         "name": "complex",
+        "max_turns": 160,
         "description": "Multi-file features, cross-module refactors, tricky debugging, integration tests",
         "roles": {
           "coordinator": {
@@ -94,6 +99,7 @@
       },
       "L4": {
         "name": "hardcore",
+        "max_turns": 240,
         "description": "Architecture design, concurrency/race conditions, security/exploit analysis, escalated stuck tasks",
         "roles": {
           "coordinator": {

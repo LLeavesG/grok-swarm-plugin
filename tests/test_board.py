@@ -91,6 +91,26 @@ class TestSwarmBoard(unittest.TestCase):
         with self.assertRaises(BoardError):
             board.add_member(name="helper", brief="Revive attempt")
 
+        # Late runtime update MUST NOT overwrite killed status back to waiting/working
+        board.update_member_runtime("helper", status="waiting", current_tool="Read")
+        h = board.read_members()["helper"]
+        self.assertTrue(h["killed"])
+        self.assertEqual(h["status"], "killed")
+        self.assertIsNone(h["current_tool"])
+
+    def test_custom_cwd_and_tier_scaled_max_turns(self) -> None:
+        sub_dir = self.ws / "nested_wt"
+        sub_dir.mkdir()
+        board = SwarmBoard.init_swarm(workspace=self.ws, title="CWD & Turns")
+        m_l1, _ = board.add_member(name="w-l1", brief="Docs", difficulty="L1")
+        m_l3, _ = board.add_member(name="w-l3", brief="Feature", difficulty="L3", cwd=sub_dir)
+        m_custom, _ = board.add_member(name="w-custom", brief="Custom", difficulty="L2", max_turns=250)
+
+        self.assertEqual(m_l1["max_turns"], 60)
+        self.assertEqual(m_l3["max_turns"], 160)
+        self.assertEqual(m_l3["worktree_path"], str(sub_dir.resolve()))
+        self.assertEqual(m_custom["max_turns"], 250)
+
     def test_wait_and_stop_hook_race_lock(self) -> None:
         board = SwarmBoard.init_swarm(workspace=self.ws, title="Race Lock")
         board.add_member(name="worker1", brief="Do task")

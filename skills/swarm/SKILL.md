@@ -30,8 +30,9 @@ Follow Antigravity's anti-context-bloat guardrails:
   3. Concrete "done" criteria and who to `@mention` on completion
 - **Read/Write separation**: Add one `@verifier` (`role: "verifier"`, `tool_profile: "verifier"`) for every 2–4 authors. Verifiers run tests and review diffs without editing files, and bounce defects directly back to `@author` on the board.
 - **Workspace isolation**:
-  - Use `workspace_mode: "inherit"` for read-only investigations or strictly disjoint files.
+  - Use `workspace_mode: "inherit"` for read-only investigations or strictly disjoint files. Pass `cwd: "/path/to/subrepo-or-worktree"` when targeting a nested git repository or pre-created worktree so the worker starts directly inside it.
   - Use `workspace_mode: "worktree"` when multiple workers edit/build concurrently. **Always merge/cherry-pick a worktree's changes BEFORE calling `swarm_kill`**, because killing a worktree member deletes its working copy by default.
+- **Turn budget & warm continuation**: Per-turn `--max-turns` scales with difficulty (`L1=60`, `L2=100`, `L3=160`, `L4=240`, overridable via `max_turns`). If a worker hits `max_turns`, its session is preserved (`session_started=true`) and automatically warm-resumed (`-r`) up to `auto_continue_on_max_turns` (default 2) times — never kill and cold-restart a worker just because it hit `max_turns`; simply `@mention` it to resume with `-r` if it pauses after auto-continuations.
 - **Numbered pools**: Pass `tasks: [...]` or `count: N` with a prefix `name` (e.g. `name: "fix"`) to spawn `@fix-1..N` addressable collectively as `@fix`.
 - **Hot context fork**: Pass `fork_from: "<existing-member>"` when a worker has already mapped half the codebase and you want a second worker to branch off its context without cold-starting.
 - **Channels**: For >6 workers or multi-track work, create topic channels (`swarm_channel` with `channel_create` / `channel_subscribe`) and wake groups via `@#channel` (never `@#main`).

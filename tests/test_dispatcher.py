@@ -225,6 +225,78 @@ class TestDispatcher(unittest.TestCase):
         self.assertIn("AUTO_ESCALATE @coder: L2->L3", ev_log)
         self.assertIn("AUTO_ESCALATE @coder: L3->L4", ev_log)
 
+    def test_max_turns_preserves_session_started_and_auto_continues_with_resume(self) -> None:
+        board = SwarmBoard.init_swarm(workspace=self.ws, title="MaxTurns Resume", auto_continue_on_max_turns=2)
+        m, _ = board.add_member(name="rust-worker", brief="Build and bench", difficulty="L3")
+        sid = m["session_id"]
+
+        seen_cmds: List[List[str]] = []
+        finished = threading.Event()
+
+        def fake_runner(cmd, env, cwd, on_activity):
+            seen_cmds.append(list(cmd))
+            if len(seen_cmds) == 1:
+                # First run uses -s <sid> and hits max turns
+                return TurnOutcome(
+                    ok=False,
+                    returncode=1,
+                    error="Error: max turns reached",
+                    session_created=True,
+                    max_turns_reached=True,
+                )
+            # Second run MUST use -r <sid> (auto-continue) and succeed
+            finished.set()
+            return TurnOutcome(ok=True, returncode=0, text="done", session_created=True)
+
+        disp = SwarmDispatcher(board, poll_interval_sec=0.05, runner_fn=fake_runner)
+        disp.start()
+        try:
+            self.assertTrue(finished.wait(timeout=5.0), f"auto-continue never ran; cmds={seen_cmds}")
+            time.sleep(0.1)
+        finally:
+            disp.stop()
+
+        self.assertEqual(len(seen_cmds), 2)
+        self.assertIn("-s", seen_cmds[0])
+        self.assertNotIn("-r", seen_cmds[0])
+        self.assertIn("160", seen_cmds[0])  # L3 tier max_turns=160
+        self.assertIn("-r", seen_cmds[1])
+        self.assertIn(sid, seen_cmds[1])
+        self.assertNotIn("-s", seen_cmds[1])
+        roster = board.read_members()
+        self.assertTrue(roster["rust-worker"]["session_started"])
+        self.assertEqual(roster["rust-worker"]["max_turns_continuations"], 0)
+        self.assertIn("AUTO_CONTINUE @rust-worker", board.events_log_path.read_text(encoding="utf-8"))
+
+    def test_session_id_already_in_use_self_heals_to_resume(self) -> None:
+        board = SwarmBoard.init_swarm(workspace=self.ws, title="SelfHeal")
+        m, _ = board.add_member(name="w1", brief="Do work", difficulty="L2")
+        sid = m["session_id"]
+
+        seen_cmds: List[List[str]] = []
+        healed = threading.Event()
+
+        def fake_runner(cmd, env, cwd, on_activity):
+            seen_cmds.append(list(cmd))
+            if "-s" in cmd:
+                return TurnOutcome(ok=False, returncode=1, error=f"Session ID {sid} is already in use.")
+            healed.set()
+            return TurnOutcome(ok=True, returncode=0, text="resumed ok", session_created=True)
+
+        disp = SwarmDispatcher(board, poll_interval_sec=0.05, runner_fn=fake_runner)
+        disp.start()
+        try:
+            self.assertTrue(healed.wait(timeout=5.0), f"self-heal never switched to -r; cmds={seen_cmds}")
+            time.sleep(0.1)
+        finally:
+            disp.stop()
+
+        self.assertEqual(len(seen_cmds), 2)
+        self.assertIn("-s", seen_cmds[0])
+        self.assertIn("-r", seen_cmds[1])
+        self.assertNotIn("-s", seen_cmds[1])
+        self.assertTrue(board.read_members()["w1"]["session_started"])
+
 
 if __name__ == "__main__":
     unittest.main()

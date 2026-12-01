@@ -30,6 +30,7 @@ from .models import (
     next_difficulty_tier,
     normalize_difficulty,
     normalize_effort,
+    resolve_max_turns,
     resolve_model_for_role,
 )
 from .paths import sanitize_slug, swarms_root, write_active_pointer
@@ -152,6 +153,8 @@ class SwarmBoard:
         coordinator_session_id: Optional[str] = None,
         auto_fallback: bool = True,
         auto_escalate: Optional[bool] = None,
+        max_turns: Optional[int] = None,
+        auto_continue_on_max_turns: Optional[int] = None,
         swarm_id: Optional[str] = None,
         available_models: Optional[List[str]] = None,
     ) -> "SwarmBoard":
@@ -167,6 +170,12 @@ class SwarmBoard:
         diff_cfg = cfg.get("difficulty_routing") or {}
         eff_auto_escalate = bool(diff_cfg.get("auto_escalate", True)) if auto_escalate is None else bool(auto_escalate)
         escalate_after_rejects = max(1, int(diff_cfg.get("escalate_after_rejects", 2)))
+        eff_auto_continue = (
+            max(0, int(cfg.get("auto_continue_on_max_turns", 2)))
+            if auto_continue_on_max_turns is None
+            else max(0, int(auto_continue_on_max_turns))
+        )
+        eff_max_turns = int(max_turns) if (max_turns is not None and int(max_turns) > 0) else None
         norm_diff = normalize_difficulty(difficulty)
 
         coord_sel = resolve_model_for_role(
@@ -191,6 +200,8 @@ class SwarmBoard:
                 "status": "active",
                 "preset": preset or "balanced",
                 "default_difficulty": norm_diff,
+                "max_turns": eff_max_turns,
+                "auto_continue_on_max_turns": eff_auto_continue,
                 "auto_fallback": bool(auto_fallback),
                 "auto_escalate": eff_auto_escalate,
                 "escalate_after_rejects": escalate_after_rejects,
@@ -463,8 +474,10 @@ class SwarmBoard:
         model: Optional[str] = None,
         effort: Optional[str] = None,
         workspace_mode: str = "inherit",
+        cwd: Optional[str | Path] = None,
         worktree_path: Optional[str] = None,
         worktree_branch: Optional[str] = None,
+        max_turns: Optional[int] = None,
         tool_profile: Optional[str] = None,
         channels: Optional[List[str]] = None,
         fork_from: Optional[str] = None,
@@ -535,6 +548,14 @@ class SwarmBoard:
                 available_models=available_models,
             )
 
+            eff_max_turns = resolve_max_turns(
+                difficulty=eff_diff,
+                explicit_max_turns=max_turns,
+                swarm_max_turns=meta.get("max_turns"),
+                workspace=meta.get("workspace"),
+            )
+            resolved_cwd = worktree_path or (str(Path(cwd).expanduser().resolve()) if cwd else meta.get("workspace"))
+
             now = utcnow_iso()
             session_id = str(uuid.uuid4())
             member: Dict[str, Any] = {
@@ -547,6 +568,8 @@ class SwarmBoard:
                 "status": "waiting",
                 "killed": False,
                 "difficulty": eff_diff,
+                "max_turns": eff_max_turns,
+                "max_turns_continuations": 0,
                 "reject_count": 0,
                 "escalation_history": [],
                 "desired_model": sel.model,
@@ -565,7 +588,7 @@ class SwarmBoard:
                     }
                 ],
                 "workspace_mode": workspace_mode,
-                "worktree_path": worktree_path or meta.get("workspace"),
+                "worktree_path": resolved_cwd,
                 "worktree_branch": worktree_branch,
                 "tool_profile": resolved_profile,
                 "wake_mode": "mentions",
@@ -781,6 +804,8 @@ class SwarmBoard:
             m["difficulty"] = new_diff
             m["desired_model"] = sel.model
             m["desired_effort"] = sel.effort
+            tier_turns = resolve_max_turns(difficulty=new_diff, workspace=meta.get("workspace"))
+            m["max_turns"] = max(int(m.get("max_turns") or 0), tier_turns)
             if sel.fallback:
                 m["fallback_chain"] = sel.fallback
             m["reject_count"] = 0
@@ -1143,7 +1168,14 @@ class SwarmBoard:
             roster = self.read_members()
             if key not in roster:
                 return None
-            roster[key].update(fields)
+            # Protect terminal killed state from late worker/hook writes
+            if roster[key].get("killed"):
+                fields = {k: v for k, v in fields.items() if k not in ("status", "current_tool", "desired_state")}
+                roster[key].update(fields)
+                roster[key]["status"] = "killed"
+                roster[key]["current_tool"] = None
+            else:
+                roster[key].update(fields)
             roster[key]["last_activity"] = utcnow_iso()
             _atomic_write_json(self.members_path, roster)
             return roster[key]

@@ -47,6 +47,8 @@ class TurnOutcome:
     rate_limited: bool = False
     session_id: Optional[str] = None
     model_used: Optional[str] = None
+    session_created: bool = False
+    max_turns_reached: bool = False
 
 
 RunnerFn = Callable[[List[str], Dict[str, str], Path, Callable[[str], None]], TurnOutcome]
@@ -107,7 +109,14 @@ def remove_member_worktree(workspace: Path, worktree_path: Optional[str], branch
         )
 
 
-def build_worker_prompt(board: SwarmBoard, member: Dict[str, Any], trigger_posts: List[Dict[str, Any]], *, first_turn: bool) -> str:
+def build_worker_prompt(
+    board: SwarmBoard,
+    member: Dict[str, Any],
+    trigger_posts: List[Dict[str, Any]],
+    *,
+    first_turn: bool,
+    continuation_round: int = 0,
+) -> str:
     name = member["name"]
     role = member["role"]
     sw = board.read_swarm()
@@ -116,6 +125,15 @@ def build_worker_prompt(board: SwarmBoard, member: Dict[str, Any], trigger_posts
         ch = p.get("channel", "main")
         seq_lines.append(f"#{p['seq']} [#{ch}] @{p['agent']}: {p['text']}")
     posts_blob = "\n\n".join(seq_lines) if seq_lines else "(Call swarm_read to inspect the latest board posts.)"
+
+    if continuation_round > 0 and not first_turn:
+        return (
+            f"[Auto-Continue #{continuation_round} for @{name}] Your previous turn hit `--max-turns` while working; "
+            "your full session history is preserved via `-r`.\n"
+            "Do NOT re-read files you already inspected unless needed. Move directly to finishing your remaining "
+            "implementation, verification/tests, and commit, then post your summary via "
+            f"`swarm_post(agent=\"{name}\", ...)` and call `swarm_wait(member=\"{name}\", since=<last_read_seq>)`."
+        )
 
     if first_turn:
         profile_rule = (
@@ -164,8 +182,9 @@ def build_grok_command(
     member: Dict[str, Any],
     prompt: str,
     cwd: Path,
-    max_turns: int = 40,
+    max_turns: Optional[int] = None,
 ) -> List[str]:
+    eff_max_turns = int(max_turns or member.get("max_turns") or 120)
     cmd: List[str] = [grok_bin, "-p", prompt]
     session_started = bool(member.get("session_started"))
     session_id = str(member["session_id"])
@@ -192,7 +211,7 @@ def build_grok_command(
             "--always-approve",
             "--no-subagents",
             "--max-turns",
-            str(max_turns),
+            str(eff_max_turns),
         ]
     )
 
@@ -226,6 +245,8 @@ def default_grok_runner(
     err_msg = ""
     session_id: Optional[str] = None
     rate_limited = False
+    saw_activity = False
+    max_turns_reached = False
 
     assert proc.stdout is not None
     for raw_line in proc.stdout:
@@ -238,8 +259,10 @@ def default_grok_runner(
             continue
         etype = ev.get("type")
         if etype == "text":
+            saw_activity = True
             text_chunks.append(str(ev.get("data", "")))
         elif etype == "tool_call":
+            saw_activity = True
             tname = ev.get("toolName") or ev.get("title") or "tool"
             raw_in = ev.get("rawInput") or {}
             hint = ""
@@ -249,32 +272,49 @@ def default_grok_runner(
                         hint = f" {str(raw_in[k])[:60]}"
                         break
             on_activity(f"{tname}{hint}")
+        elif etype in ("tool_call_update", "usage"):
+            saw_activity = True
         elif etype == "thought":
+            saw_activity = True
             on_activity("Thinking...")
+        elif etype == "max_turns_reached":
+            saw_activity = True
+            max_turns_reached = True
         elif etype == "error":
             err_msg = str(ev.get("message") or "unknown error")
             low = err_msg.lower()
             if any(h in low for h in RATE_LIMIT_HINTS):
                 rate_limited = True
+            if "max turns" in low or "max_turns" in low:
+                max_turns_reached = True
         elif etype == "end":
+            saw_activity = True
             session_id = ev.get("sessionId") or session_id
             if ev.get("error"):
                 err_msg = str(ev["error"])
+            if str(ev.get("stopReason") or "").lower() in ("max_turns", "max_turn_requests"):
+                max_turns_reached = True
 
     stderr_text = proc.stderr.read() if proc.stderr else ""
     rc = proc.wait()
     if stderr_text and not err_msg and rc != 0:
         err_msg = stderr_text.strip()[:500]
-    if any(h in (err_msg + "\n" + stderr_text).lower() for h in RATE_LIMIT_HINTS):
+    combined_low = (err_msg + "\n" + stderr_text).lower()
+    if any(h in combined_low for h in RATE_LIMIT_HINTS):
         rate_limited = True
+    if "max turns" in combined_low or "max_turns" in combined_low:
+        max_turns_reached = True
+    session_created = saw_activity or bool(session_id) or max_turns_reached or ("already in use" in combined_low)
 
     return TurnOutcome(
-        ok=(rc == 0 and not rate_limited),
+        ok=(rc == 0 and not rate_limited and not max_turns_reached),
         returncode=rc,
         text="".join(text_chunks),
         error=err_msg,
         rate_limited=rate_limited,
         session_id=session_id,
+        session_created=session_created,
+        max_turns_reached=max_turns_reached,
     )
 
 
@@ -305,6 +345,7 @@ class SwarmDispatcher:
         self._in_flight: Dict[str, bool] = {}
         self._pending_wake: Dict[str, List[Dict[str, Any]]] = {}
         self._pending_rerun: set[str] = set()
+        self._pending_continuation: Dict[str, int] = {}
         self._last_dispatched_seq = 0
 
         # Deterministic Stall Monitor state
@@ -449,7 +490,15 @@ class SwarmDispatcher:
             meta = self.board.read_swarm()
             cwd = Path(m.get("worktree_path") or meta["workspace"])
             first_turn = not bool(m.get("session_started"))
-            prompt = build_worker_prompt(self.board, m, trigger_posts, first_turn=first_turn)
+            with self._lock:
+                cont_round = self._pending_continuation.pop(member_name, 0)
+            prompt = build_worker_prompt(
+                self.board,
+                m,
+                trigger_posts,
+                first_turn=first_turn,
+                continuation_round=cont_round,
+            )
             cmd = build_grok_command(
                 grok_bin=self.grok_bin,
                 member=m,
@@ -476,6 +525,19 @@ class SwarmDispatcher:
 
             outcome = self.runner_fn(cmd, env, cwd, on_activity)
 
+            # Self-heal: if `-s <uuid>` collided with an already-persisted session, flip to `-r <uuid>` and retry once
+            if (
+                not outcome.ok
+                and first_turn
+                and "already in use" in (outcome.error or "").lower()
+            ):
+                m["session_started"] = True
+                first_turn = False
+                self.board.update_member_runtime(member_name, session_started=True)
+                prompt = build_worker_prompt(self.board, m, trigger_posts, first_turn=False, continuation_round=cont_round)
+                cmd_heal = build_grok_command(grok_bin=self.grok_bin, member=m, prompt=prompt, cwd=cwd)
+                outcome = self.runner_fn(cmd_heal, env, cwd, on_activity)
+
             # Safe effort downgrade: if a model rejects `xhigh` or `max`, retry cleanly with `high`
             if (
                 not outcome.ok
@@ -484,12 +546,32 @@ class SwarmDispatcher:
                 and any(k in (outcome.error or "").lower() for k in ("effort", "reasoning_effort", "xhigh", "unsupported"))
             ):
                 desired_effort = "high"
-                self.board.update_member_runtime(member_name, desired_effort="high")
+                if outcome.session_created or outcome.max_turns_reached:
+                    m["session_started"] = True
+                self.board.update_member_runtime(member_name, desired_effort="high", session_started=bool(m.get("session_started")))
                 m["desired_effort"] = "high"
                 cmd_retry = build_grok_command(grok_bin=self.grok_bin, member=m, prompt=prompt, cwd=cwd)
                 outcome = self.runner_fn(cmd_retry, env, cwd, on_activity)
 
+            is_max_turns = bool(outcome.max_turns_reached) or any(
+                k in (outcome.error or "").lower() for k in ("max turns", "max_turns")
+            )
+            session_persisted = bool(
+                m.get("session_started")
+                or outcome.ok
+                or outcome.session_created
+                or is_max_turns
+                or outcome.session_id
+            )
+
             if outcome.rate_limited:
+                if session_persisted:
+                    self.board.update_member_runtime(
+                        member_name,
+                        session_started=True,
+                        applied_model=desired_model,
+                        applied_effort=desired_effort,
+                    )
                 self._handle_quota_failure(member_name, desired_model or "", outcome.error or "rate_limit")
                 return
 
@@ -498,6 +580,7 @@ class SwarmDispatcher:
                     "session_started": True,
                     "applied_model": desired_model,
                     "applied_effort": desired_effort,
+                    "max_turns_continuations": 0,
                     "status": "waiting",
                     "current_tool": None,
                     "last_error": None,
@@ -505,15 +588,50 @@ class SwarmDispatcher:
                 if outcome.session_id:
                     updates["session_id"] = outcome.session_id
                 self.board.update_member_runtime(member_name, **updates)
-                # Clear stall counter for this member on successful turn
                 self._stall_nudges.pop(member_name, None)
+            elif is_max_turns:
+                # Always mark session_started=True so `-r <session_id>` warm-resume works!
+                prev_cont = int(m.get("max_turns_continuations") or 0)
+                max_auto_cont = max(0, int(meta.get("auto_continue_on_max_turns", 2)))
+                updates = {
+                    "session_started": True,
+                    "applied_model": desired_model,
+                    "applied_effort": desired_effort,
+                    "status": "waiting",
+                    "current_tool": None,
+                }
+                if outcome.session_id:
+                    updates["session_id"] = outcome.session_id
+                if prev_cont < max_auto_cont:
+                    next_round = prev_cont + 1
+                    updates["max_turns_continuations"] = next_round
+                    updates["last_error"] = None
+                    self.board.update_member_runtime(member_name, **updates)
+                    self.board.emit_coordinator_event(
+                        f"AUTO_CONTINUE @{member_name}: hit max_turns ({m.get('max_turns')}); warm-resuming with -r (round {next_round}/{max_auto_cont})"
+                    )
+                    with self._lock:
+                        self._pending_continuation[member_name] = next_round
+                    self.enqueue_member(member_name, [])
+                else:
+                    updates["last_error"] = f"max_turns reached after {prev_cont} auto-continuations (session preserved; mention @{member_name} to resume with -r)"
+                    self.board.update_member_runtime(member_name, **updates)
+                    self.board.emit_coordinator_event(
+                        f"MAX_TURNS @{member_name}: reached limit after {prev_cont} auto-continuations; session preserved — post @{member_name} to resume cleanly with -r"
+                    )
             else:
-                self.board.update_member_runtime(
-                    member_name,
-                    status="waiting",
-                    current_tool=None,
-                    last_error=outcome.error[:300] if outcome.error else f"exit {outcome.returncode}",
-                )
+                updates = {
+                    "status": "waiting",
+                    "current_tool": None,
+                    "last_error": outcome.error[:300] if outcome.error else f"exit {outcome.returncode}",
+                }
+                if session_persisted:
+                    updates["session_started"] = True
+                    updates["applied_model"] = desired_model
+                    updates["applied_effort"] = desired_effort
+                if outcome.session_id:
+                    updates["session_id"] = outcome.session_id
+                self.board.update_member_runtime(member_name, **updates)
                 self.board.emit_coordinator_event(
                     f"ERROR @{member_name} exited {outcome.returncode}: {(outcome.error or '')[:140]}"
                 )
