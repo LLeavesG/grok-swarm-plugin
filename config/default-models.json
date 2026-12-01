@@ -1,0 +1,250 @@
+{
+  "version": 1,
+  "default_preset": "balanced",
+  "auto_fallback": true,
+  "aliases": {
+    "flagship": "gemini-4-carbon",
+    "reasoning": "gpt-5.6-sol",
+    "coder": "grok-4.6",
+    "balanced": "gemini-4-neon",
+    "fast": "deepseek-v41-flash-1017",
+    "cheap": "gemini-3.8-flash"
+  },
+  "difficulty_routing": {
+    "auto_escalate": true,
+    "escalate_after_rejects": 2,
+    "tiers": {
+      "L1": {
+        "name": "trivial",
+        "description": "Docs, comments, formatting, boilerplate, read-only scans, @monitor",
+        "roles": {
+          "coordinator": {
+            "model": "grok-4.6",
+            "effort": "xhigh",
+            "fallback": ["gemini-4-neon", "composer-2.5"]
+          },
+          "worker": {
+            "model": "grok-4.6",
+            "effort": "high",
+            "fallback": ["composer-2.5", "gemini-4-neon", "deepseek-v41-flash-1017"]
+          },
+          "verifier": {
+            "model": "deepseek-v41-flash-1017",
+            "effort": "medium",
+            "fallback": ["grok-4.6", "gemini-4-neon", "gemini-3.8-flash"]
+          },
+          "monitor": {
+            "model": "grok-4.6",
+            "effort": "low",
+            "fallback": ["gemini-3.8-flash", "deepseek-v41-flash-1017"]
+          }
+        }
+      },
+      "L2": {
+        "name": "standard",
+        "description": "Single-module CRUD, unit tests, straightforward bugfixes, routine coordination",
+        "roles": {
+          "coordinator": {
+            "model": "gemini-4-neon",
+            "effort": "high",
+            "fallback": ["gemini-4-carbon", "grok-4.6"]
+          },
+          "worker": {
+            "model": "grok-4.6",
+            "effort": "xhigh",
+            "fallback": ["gemini-4-neon", "composer-2.5", "gpt-5.5"]
+          },
+          "verifier": {
+            "model": "gemini-4-neon",
+            "effort": "medium",
+            "fallback": ["grok-4.6", "gpt-5.5", "gpt-5.6-sol"]
+          },
+          "monitor": {
+            "model": "grok-4.6",
+            "effort": "low",
+            "fallback": ["gemini-3.8-flash", "composer-2.5"]
+          }
+        }
+      },
+      "L3": {
+        "name": "complex",
+        "description": "Multi-file features, cross-module refactors, tricky debugging, integration tests",
+        "roles": {
+          "coordinator": {
+            "model": "gemini-4-neon",
+            "effort": "high",
+            "fallback": ["gemini-4-carbon", "gpt-5.6-sol", "grok-4.6"]
+          },
+          "worker": {
+            "model": "gemini-4-neon",
+            "effort": "high",
+            "fallback": ["gemini-4-carbon", "gpt-5.6-sol", "grok-4.6", "gpt-5.5"]
+          },
+          "verifier": {
+            "model": "gpt-5.6-sol",
+            "effort": "high",
+            "fallback": ["gemini-4-carbon", "grok-4.6", "gpt-5.6-terra", "gpt-5.5"]
+          },
+          "monitor": {
+            "model": "grok-4.6",
+            "effort": "low",
+            "fallback": ["composer-2.5", "gemini-3.8-flash"]
+          }
+        }
+      },
+      "L4": {
+        "name": "hardcore",
+        "description": "Architecture design, concurrency/race conditions, security/exploit analysis, escalated stuck tasks",
+        "roles": {
+          "coordinator": {
+            "model": "gemini-4-carbon",
+            "effort": "high",
+            "fallback": ["gpt-5.6-sol", "gemini-4-neon", "grok-4.6"]
+          },
+          "worker": {
+            "model": "gemini-4-neon",
+            "effort": "high",
+            "fallback": ["gemini-4-carbon", "gpt-5.6-sol", "grok-4.6", "gpt-5.6-terra"]
+          },
+          "verifier": {
+            "model": "gpt-5.6-sol",
+            "effort": "xhigh",
+            "fallback": ["gemini-4-carbon", "grok-4.6", "gpt-5.6-terra", "gpt-5.5"]
+          },
+          "monitor": {
+            "model": "grok-4.6",
+            "effort": "low",
+            "fallback": ["composer-2.5", "gemini-3.8-flash"]
+          }
+        }
+      }
+    }
+  },
+  "presets": {
+    "balanced": {
+      "description": "Default frontier lineup: Gemini 4 Carbon coordinator, Gemini 4 Neon workers, GPT-5.6 Sol verifier, Grok 4.6 monitor",
+      "roles": {
+        "coordinator": {
+          "model": "gemini-4-carbon",
+          "effort": "high",
+          "fallback": ["gemini-4-neon", "gpt-5.6-sol", "grok-4.6"]
+        },
+        "worker": {
+          "model": "gemini-4-neon",
+          "effort": "high",
+          "fallback": ["gemini-4-carbon", "gpt-5.6-sol", "grok-4.6", "composer-2.5"]
+        },
+        "verifier": {
+          "model": "gpt-5.6-sol",
+          "effort": "high",
+          "fallback": ["gemini-4-carbon", "grok-4.6", "gpt-5.6-terra", "gpt-5.5"]
+        },
+        "monitor": {
+          "model": "grok-4.6",
+          "effort": "low",
+          "fallback": ["composer-2.5", "gemini-3.8-flash"]
+        }
+      }
+    },
+    "flagship": {
+      "description": "Maximum frontier reasoning across all active roles (Gemini 4 Carbon + Gemini 4 Neon + GPT-5.6 Sol)",
+      "roles": {
+        "coordinator": {
+          "model": "gemini-4-carbon",
+          "effort": "high",
+          "fallback": ["gpt-5.6-sol", "gemini-4-neon", "grok-4.6"]
+        },
+        "worker": {
+          "model": "gemini-4-neon",
+          "effort": "high",
+          "fallback": ["gemini-4-carbon", "gpt-5.6-sol", "grok-4.6", "gpt-5.6-terra"]
+        },
+        "verifier": {
+          "model": "gpt-5.6-sol",
+          "effort": "xhigh",
+          "fallback": ["gemini-4-carbon", "grok-4.6", "gpt-5.6-terra"]
+        },
+        "monitor": {
+          "model": "grok-4.6",
+          "effort": "low",
+          "fallback": ["composer-2.5", "gemini-3.8-flash"]
+        }
+      }
+    },
+    "economy": {
+      "description": "Fast high-efficiency coding swarm (Grok 4.6 + DeepSeek 4.1 Flash)",
+      "roles": {
+        "coordinator": {
+          "model": "grok-4.6",
+          "effort": "xhigh",
+          "fallback": ["gemini-4-neon", "composer-2.5"]
+        },
+        "worker": {
+          "model": "grok-4.6",
+          "effort": "high",
+          "fallback": ["composer-2.5", "gemini-4-neon", "deepseek-v41-flash-1017"]
+        },
+        "verifier": {
+          "model": "deepseek-v41-flash-1017",
+          "effort": "medium",
+          "fallback": ["grok-4.6", "gemini-4-neon"]
+        },
+        "monitor": {
+          "model": "grok-4.6",
+          "effort": "low",
+          "fallback": ["gemini-3.8-flash", "deepseek-v41-flash-1017"]
+        }
+      }
+    },
+    "grok-only": {
+      "description": "All roles pinned to Grok 4.6 family",
+      "roles": {
+        "coordinator": {
+          "model": "grok-4.6",
+          "effort": "xhigh",
+          "fallback": ["grok-4.5"]
+        },
+        "worker": {
+          "model": "grok-4.6",
+          "effort": "high",
+          "fallback": ["grok-4.5"]
+        },
+        "verifier": {
+          "model": "grok-4.6",
+          "effort": "xhigh",
+          "fallback": ["grok-4.5"]
+        },
+        "monitor": {
+          "model": "grok-4.6",
+          "effort": "low",
+          "fallback": ["grok-4.5"]
+        }
+      }
+    },
+    "cross-vendor": {
+      "description": "Frontier multi-vendor diversity (Gemini 4 Carbon coordinator, Gemini 4 Neon workers, GPT-5.6 Sol verifier, Grok 4.6 monitor)",
+      "roles": {
+        "coordinator": {
+          "model": "gemini-4-carbon",
+          "effort": "high",
+          "fallback": ["gpt-5.6-sol", "grok-4.6"]
+        },
+        "worker": {
+          "model": "gemini-4-neon",
+          "effort": "high",
+          "fallback": ["grok-4.6", "composer-2.5", "gemini-4-carbon"]
+        },
+        "verifier": {
+          "model": "gpt-5.6-sol",
+          "effort": "high",
+          "fallback": ["gemini-4-carbon", "grok-4.6", "gpt-5.6-terra"]
+        },
+        "monitor": {
+          "model": "grok-4.6",
+          "effort": "low",
+          "fallback": ["composer-2.5", "gemini-3.8-flash"]
+        }
+      }
+    }
+  }
+}

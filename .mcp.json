@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "swarm-board": {
+      "command": "python3",
+      "args": [
+        "${GROK_PLUGIN_ROOT}/scripts/swarm_mcp_server.py"
+      ],
+      "env": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}
